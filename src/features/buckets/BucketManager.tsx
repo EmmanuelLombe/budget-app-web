@@ -2,10 +2,18 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { bucketColor } from '../../components/charts/bucketColor'
 import Button from '../../components/ui/Button'
 import Card from '../../components/ui/Card'
+import type { BucketError } from '../../lib/buckets'
+import { bucketErrorMessage } from '../../lib/bucketMessages'
 import { useBudgetStore } from '../../store/useBudgetStore'
 
 const smallButton =
   'rounded-lg border px-3 py-2 text-sm disabled:opacity-40'
+
+/** The text for an error, or null when there was none.
+ *  bucketName is the bucket the user acted on, for messages that name it. */
+function toMessage(error: BucketError | null, bucketName?: string): string | null {
+  return error ? bucketErrorMessage(error, { bucketName }) : null
+}
 
 export default function BucketManager() {
   const buckets = useBudgetStore((s) => s.buckets)
@@ -32,11 +40,15 @@ export default function BucketManager() {
   const [draftName, setDraftName] = useState('')
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
 
+  function nameOf(id: string): string | undefined {
+    return buckets.find((b) => b.id === id)?.name
+  }
+
   function handleAdd(event: FormEvent) {
     event.preventDefault()
     const result = addBucket(name)
     if (result) {
-      setError(result)
+      setError(toMessage(result))
       return
     }
     setName('')
@@ -44,7 +56,7 @@ export default function BucketManager() {
   }
 
   function handleMove(id: string, direction: 'up' | 'down') {
-    setError(moveBucket(id, direction))
+    setError(toMessage(moveBucket(id, direction), nameOf(id)))
   }
 
   function startRename(id: string, currentName: string) {
@@ -64,7 +76,7 @@ export default function BucketManager() {
     if (editingId === null) return
     const result = renameBucket(editingId, draftName)
     if (result) {
-      setError(result)
+      setError(toMessage(result, nameOf(editingId)))
       return // stay in edit mode so the typed name is not lost
     }
     setEditingId(null)
@@ -85,13 +97,13 @@ export default function BucketManager() {
   function handleArchive(id: string) {
     const result = archiveBucket(id)
     setConfirmingId(null) // close the confirm either way; the message explains a refusal
-    setError(result)
+    setError(toMessage(result, nameOf(id)))
   }
 
   function handleRestore(id: string) {
     setEditingId(null)
     setConfirmingId(null)
-    setError(restoreBucket(id))
+    setError(toMessage(restoreBucket(id), nameOf(id)))
   }
 
   return (
@@ -125,7 +137,7 @@ export default function BucketManager() {
                     autoFocus
                     className="min-w-0 flex-1 basis-40 rounded-lg border bg-transparent px-3 py-2"
                   />
-                  <Button variant="primary" type="submit" >
+                  <Button variant="primary" type="submit">
                     Save
                   </Button>
                   <Button variant="secondary" type="button" onClick={cancelRename}>

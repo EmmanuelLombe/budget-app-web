@@ -22,7 +22,7 @@ import {
   type SplitError,
 } from '../lib/split'
 import * as rules from '../lib/buckets'
-import type { MoveDirection } from '../lib/buckets'
+import type { BucketError, MoveDirection } from '../lib/buckets'
 import { todayISO } from '../lib/dates'
 import {
   buckets,
@@ -47,12 +47,13 @@ interface BudgetActions {
   /** Replaces the editable fields of an income. Leaving allocation out removes a custom split. */
   updateIncome: (id: string, input: IncomeInput) => IncomeError | null
   deleteIncome: (id: string) => void
-  /** Bucket actions return a message to show the user, or null on success. */
-  addBucket: (name: string) => string | null
-  renameBucket: (id: string, name: string) => string | null
-  archiveBucket: (id: string) => string | null
-  restoreBucket: (id: string) => string | null
-  moveBucket: (id: string, direction: MoveDirection) => string | null
+  /** Bucket actions return an error ({ code }), or null on success.
+   *  Turn the error into text with bucketErrorMessage. */
+  addBucket: (name: string) => BucketError | null
+  renameBucket: (id: string, name: string) => BucketError | null
+  archiveBucket: (id: string) => BucketError | null
+  restoreBucket: (id: string) => BucketError | null
+  moveBucket: (id: string, direction: MoveDirection) => BucketError | null
   resetToDemo: () => void
 }
 
@@ -202,4 +203,3 @@ export const useBudgetStore = create<BudgetStore>()(
     },
   ),
 )
-

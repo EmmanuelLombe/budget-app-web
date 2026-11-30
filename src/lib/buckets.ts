@@ -2,49 +2,61 @@ import type { Bucket, SplitShare, Category, ISODateTime } from './types'
 
 export const MAX_BUCKET_NAME_LENGTH = 30
 
+/** Why a bucket change was refused. Same shape as the other lib errors ({ code }).
+ *  The screen turns a code into text; see bucketMessages.ts. */
+export type BucketErrorCode =
+  | 'NAME_EMPTY'
+  | 'NAME_TOO_LONG'
+  | 'NAME_TAKEN'
+  | 'RESTORE_NAME_TAKEN' // restoring would clash with an active bucket's name
+  | 'NOT_FOUND'
+  | 'NOT_ACTIVE'
+  | 'ALREADY_ARCHIVED'
+  | 'NOT_ARCHIVED'
+  | 'LAST_ACTIVE_BUCKET'
+  | 'HAS_SHARE'
+
+export type BucketError = { code: BucketErrorCode }
+
 const isActive = (b: Bucket) => !b.archivedAt
 
-/** Returns an error message, or null when the name is fine.
+/** Returns an error, or null when the name is fine.
  *  The store should save the trimmed name, not the raw input.
  *  Pass ignoreId when renaming (or restoring) so a bucket doesn't clash with itself. */
 export function validateBucketName(
   name: string,
   buckets: Bucket[],
   ignoreId?: string,
-): string | null {
+): BucketError | null {
   const trimmed = name.trim()
-  if (trimmed === '') return 'Give the bucket a name.'
-  if (trimmed.length > MAX_BUCKET_NAME_LENGTH) {
-    return `Keep the name to ${MAX_BUCKET_NAME_LENGTH} characters or fewer.`
-  }
+  if (trimmed === '') return { code: 'NAME_EMPTY' }
+  if (trimmed.length > MAX_BUCKET_NAME_LENGTH) return { code: 'NAME_TOO_LONG' }
   const wanted = trimmed.toLowerCase()
   const clash = buckets.some(
     (b) => isActive(b) && b.id !== ignoreId && b.name.trim().toLowerCase() === wanted,
   )
-  if (clash) return 'You already have an active bucket with that name.'
+  if (clash) return { code: 'NAME_TAKEN' }
   return null
 }
 
-/** Returns an error message, or null when the bucket can be archived.
+/** Returns an error, or null when the bucket can be archived.
  *  todaysShares is the split currently in force. */
 export function canArchiveBucket(
   bucketId: string,
   buckets: Bucket[],
   todaysShares: SplitShare[],
-): string | null {
+): BucketError | null {
   const bucket = buckets.find((b) => b.id === bucketId)
-  if (!bucket) return 'That bucket no longer exists.'
-  if (!isActive(bucket)) return 'That bucket is already archived.'
+  if (!bucket) return { code: 'NOT_FOUND' }
+  if (!isActive(bucket)) return { code: 'ALREADY_ARCHIVED' }
 
   // Checked before the share rule: the last bucket always holds 100%,
   // and there would be nowhere to move that share to.
   const othersActive = buckets.filter((b) => isActive(b) && b.id !== bucketId)
-  if (othersActive.length === 0) return 'You need at least one active bucket.'
+  if (othersActive.length === 0) return { code: 'LAST_ACTIVE_BUCKET' }
 
   const share = todaysShares.find((s) => s.bucketId === bucketId)
-  if (share && share.bps > 0) {
-    return `${bucket.name} still has a share of today's split. Move its share to another bucket on the split screen first.`
-  }
+  if (share && share.bps > 0) return { code: 'HAS_SHARE' }
   return null
 }
 
@@ -81,9 +93,7 @@ export function stampColorIndexes(buckets: Bucket[]): Bucket[] {
   )
 }
 
-//added
-
-export type BucketChange = { buckets: Bucket[] } | { error: string }
+export type BucketChange = { buckets: Bucket[] } | { error: BucketError }
 export type MoveDirection = 'up' | 'down'
 
 export function addBucket(buckets: Bucket[], name: string, id: string): BucketChange {
@@ -100,7 +110,7 @@ export function addBucket(buckets: Bucket[], name: string, id: string): BucketCh
 }
 
 export function renameBucket(buckets: Bucket[], id: string, name: string): BucketChange {
-  if (!buckets.some((b) => b.id === id)) return { error: 'That bucket no longer exists.' }
+  if (!buckets.some((b) => b.id === id)) return { error: { code: 'NOT_FOUND' } }
   const error = validateBucketName(name, buckets, id)
   if (error) return { error }
   return {
@@ -123,10 +133,13 @@ export function archiveBucket(
 
 export function restoreBucket(buckets: Bucket[], id: string): BucketChange {
   const target = buckets.find((b) => b.id === id)
-  if (!target) return { error: 'That bucket no longer exists.' }
-  if (!target.archivedAt) return { error: 'That bucket is not archived.' }
+  if (!target) return { error: { code: 'NOT_FOUND' } }
+  if (!target.archivedAt) return { error: { code: 'NOT_ARCHIVED' } }
   const error = validateBucketName(target.name, buckets, id)
-  if (error) return { error: `${error} Rename one of them first.` }
+  if (error) {
+    // A clash gets its own code, so the message can tell the user to rename one of them.
+    return { error: error.code === 'NAME_TAKEN' ? { code: 'RESTORE_NAME_TAKEN' } : error }
+  }
   return {
     buckets: buckets.map((b) => {
       if (b.id !== id) return b
@@ -146,7 +159,7 @@ export function moveBucket(
   const pinned = stampColorIndexes(buckets)
   const active = pinned.filter(isActive).sort((a, b) => a.sortOrder - b.sortOrder)
   const i = active.findIndex((b) => b.id === id)
-  if (i === -1) return { error: 'That bucket is not active.' }
+  if (i === -1) return { error: { code: 'NOT_ACTIVE' } }
 
   const me = active[i]!
   const neighbour = active[direction === 'up' ? i - 1 : i + 1]
