@@ -14,6 +14,7 @@ import {
   type IncomeError,
   type IncomeInput,
 } from '../lib/incomes'
+import { logExpense, type ExpenseError, type ExpenseInput } from '../lib/expenses'
 import { periodForDate } from '../lib/periods'
 import {
   splitInForce,
@@ -47,6 +48,9 @@ interface BudgetActions {
   /** Replaces the editable fields of an income. Leaving allocation out removes a custom split. */
   updateIncome: (id: string, input: IncomeInput) => IncomeError | null
   deleteIncome: (id: string) => void
+  /** Logs an expense. The bucket comes from the category. Returns an error, or null on success.
+   *  Turn the error into text with expenseErrorMessage. */
+  addExpense: (input: ExpenseInput) => ExpenseError | null
   /** Bucket actions return an error ({ code }), or null on success.
    *  Turn the error into text with bucketErrorMessage. */
   addBucket: (name: string) => BucketError | null
@@ -140,6 +144,25 @@ export const useBudgetStore = create<BudgetStore>()(
 
       deleteIncome: (id) =>
         set((state) => ({ incomes: state.incomes.filter((i) => i.id !== id) })),
+
+      addExpense: (input) => {
+        const state = get()
+        const result = logExpense(
+          {
+            buckets: state.buckets,
+            categories: state.categories,
+            incomes: state.incomes,
+            transactions: state.transactions,
+            snapshots: state.splitSnapshots,
+          },
+          input,
+          crypto.randomUUID(),
+          new Date().toISOString(),
+        )
+        if ('error' in result) return result.error
+        set({ transactions: [...state.transactions, result.transaction] })
+        return null
+      },
 
       addBucket: (name) => {
         const result = rules.addBucket(get().buckets, name, crypto.randomUUID())
