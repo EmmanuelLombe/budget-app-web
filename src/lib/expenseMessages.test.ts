@@ -8,6 +8,8 @@ const allCodes: ExpenseErrorCode[] = [
   'CATEGORY_NOT_FOUND',
   'BUCKET_ARCHIVED',
   'NO_SHARE_OR_BALANCE',
+  'NOT_FOUND',
+  'ALREADY_EXISTS',
 ]
 
 describe('expenseErrorMessage', () => {

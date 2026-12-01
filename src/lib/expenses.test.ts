@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { canLogExpense, logExpense } from './expenses'
+import { canLogExpense, editExpense, logExpense } from './expenses'
 import type {
   ExpenseCheckInput,
   ExpenseContext,
@@ -351,5 +351,196 @@ describe('logExpense: logging as unallocated', () => {
 
   it('behaves as before when the flag is false', () => {
     expect(ok(log(context(), expense({ unallocated: false }))).bucketId).toBe('personal')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* editExpense: change a saved expense and re-check only what moved    */
+/* ------------------------------------------------------------------ */
+
+/** A saved expense in Personal, on 5 Nov. Override what each test cares about. */
+function saved(overrides: Partial<Transaction> = {}): Transaction {
+  return {
+    id: 't1',
+    periodId: NOV,
+    amountCents: 50_00,
+    categoryId: 'fun',
+    bucketId: 'personal',
+    occurredAt: '2026-11-05',
+    createdAt: '2026-11-05T09:00:00Z',
+    note: 'old note',
+    ...overrides,
+  }
+}
+
+/** A context holding that one saved expense. */
+function withSaved(
+  overrides: Partial<Transaction> = {},
+  ctxOverrides: Partial<ExpenseContext> = {},
+): ExpenseContext {
+  return context({ transactions: [saved(overrides)], ...ctxOverrides })
+}
+
+function edit(ctx: ExpenseContext, id: string, input: ExpenseInput): ExpenseResult {
+  return editExpense(ctx, id, input)
+}
+
+/** Keeps the saved date, so the bucket rule is not re-run for the date. */
+const SAME_DAY = { occurredAt: '2026-11-05' }
+
+describe('editExpense: checking the input', () => {
+  it('rejects an unknown id', () => {
+    expect(fail(edit(withSaved(), 'nope', expense()))).toBe('NOT_FOUND')
+  })
+
+  it('rejects a bad amount, date or category', () => {
+    const ctx = withSaved()
+    expect(fail(edit(ctx, 't1', expense({ amountCents: 0 })))).toBe('BAD_AMOUNT')
+    expect(fail(edit(ctx, 't1', expense({ occurredAt: '2026-13-01' })))).toBe('BAD_DATE')
+    expect(fail(edit(ctx, 't1', expense({ categoryId: 'nope' })))).toBe('CATEGORY_NOT_FOUND')
+  })
+})
+
+describe('editExpense: the transaction it builds', () => {
+  it('keeps the id and createdAt and replaces the other fields', () => {
+    const t = ok(
+      edit(withSaved(), 't1', expense({ amountCents: 75_00, occurredAt: '2026-11-08', note: 'new note' })),
+    )
+    expect(t).toEqual({
+      id: 't1',
+      periodId: NOV,
+      amountCents: 75_00,
+      categoryId: 'fun',
+      bucketId: 'personal',
+      occurredAt: '2026-11-08',
+      createdAt: '2026-11-05T09:00:00Z',
+      note: 'new note',
+    })
+  })
+
+  it('trims the note, and leaves it out when it is blank', () => {
+    const ctx = withSaved()
+    expect(ok(edit(ctx, 't1', expense({ ...SAME_DAY, note: '  lunch  ' }))).note).toBe('lunch')
+    expect(ok(edit(ctx, 't1', expense({ ...SAME_DAY, note: '   ' })))).not.toHaveProperty('note')
+  })
+
+  it('moves the expense to the period of its new date', () => {
+    const t = ok(edit(withSaved(), 't1', expense({ occurredAt: '2026-12-03' })))
+    expect(t.periodId).toBe(periodForDate('2026-12-03').id)
+  })
+
+  it('does not change the list it was given', () => {
+    const ctx = withSaved()
+    edit(ctx, 't1', expense({ amountCents: 99_00 }))
+    expect(ctx.transactions[0]).toEqual(saved())
+  })
+})
+
+describe('editExpense: which bucket it ends up in', () => {
+  it('keeps the saved bucket while the category is unchanged', () => {
+    // The category now points at Personal, but this expense was saved in Necessities.
+    const ctx = withSaved({ bucketId: 'necessities' })
+    expect(ok(edit(ctx, 't1', expense({ ...SAME_DAY, note: 'fixed typo' }))).bucketId).toBe(
+      'necessities',
+    )
+  })
+
+  it('takes the bucket of a new category', () => {
+    expect(ok(edit(withSaved(), 't1', expense({ categoryId: 'rent' }))).bucketId).toBe(
+      'necessities',
+    )
+  })
+
+  it('drops the bucket but keeps the category when logged as unallocated', () => {
+    const t = ok(edit(withSaved(), 't1', expense({ ...SAME_DAY, unallocated: true })))
+    expect(t.bucketId).toBeNull()
+    expect(t.categoryId).toBe('fun')
+  })
+
+  it('keeps an unallocated expense unallocated while the category is unchanged', () => {
+    const ctx = withSaved({ bucketId: null })
+    expect(ok(edit(ctx, 't1', expense({ ...SAME_DAY }))).bucketId).toBeNull()
+  })
+})
+
+describe('editExpense: applying the bucket rule', () => {
+  it('refuses a move to a 0% bucket that has no money', () => {
+    expect(fail(edit(withSaved(), 't1', expense({ ...SAME_DAY, categoryId: 'rainy' })))).toBe(
+      'NO_SHARE_OR_BALANCE',
+    )
+  })
+
+  it('refuses a move to an archived bucket', () => {
+    expect(fail(edit(withSaved(), 't1', expense({ ...SAME_DAY, categoryId: 'trip' })))).toBe(
+      'BUCKET_ARCHIVED',
+    )
+  })
+
+  it('allows a move to a 0% bucket that has money', () => {
+    const ctx = withSaved({}, { incomes: [salary, savingsTopUp] })
+    expect(ok(edit(ctx, 't1', expense({ ...SAME_DAY, categoryId: 'rainy' }))).bucketId).toBe(
+      'savings',
+    )
+  })
+
+  it('does not count the expense being edited as already spent', () => {
+    // Savings has R50 and this expense already uses all of it. Moving its date
+    // must not make it compete with itself.
+    const ctx = withSaved(
+      { categoryId: 'rainy', bucketId: 'savings', amountCents: 50_00 },
+      { incomes: [salary, savingsTopUp] },
+    )
+    const t = ok(
+      edit(ctx, 't1', expense({ categoryId: 'rainy', amountCents: 50_00, occurredAt: '2026-11-07' })),
+    )
+    expect(t.bucketId).toBe('savings')
+  })
+
+  it('does count other expenses', () => {
+    const ctx = context({
+      incomes: [salary, savingsTopUp],
+      transactions: [
+        saved({ categoryId: 'rainy', bucketId: 'savings', amountCents: 10_00 }),
+        spent('savings', 50_00),
+      ],
+    })
+    expect(
+      fail(edit(ctx, 't1', expense({ categoryId: 'rainy', occurredAt: '2026-11-07' }))),
+    ).toBe('NO_SHARE_OR_BALANCE')
+  })
+
+  it('does not re-run the rule when only the amount or note changes', () => {
+    // Savings has no money here, yet fixing the amount of an expense already in it is fine.
+    const ctx = withSaved({ categoryId: 'rainy', bucketId: 'savings' })
+    const t = ok(edit(ctx, 't1', expense({ ...SAME_DAY, categoryId: 'rainy', amountCents: 99_00 })))
+    expect(t.amountCents).toBe(99_00)
+  })
+
+  it('lets you fix the amount or note of an expense in a bucket archived since', () => {
+    const ctx = withSaved({ categoryId: 'trip', bucketId: 'holiday' })
+    const t = ok(
+      edit(ctx, 't1', expense({ ...SAME_DAY, categoryId: 'trip', amountCents: 99_00, note: 'fixed' })),
+    )
+    expect(t.bucketId).toBe('holiday')
+  })
+
+  it('refuses moving the date of an expense in an archived bucket', () => {
+    const ctx = withSaved({ categoryId: 'trip', bucketId: 'holiday' })
+    expect(fail(edit(ctx, 't1', expense({ categoryId: 'trip', occurredAt: '2026-11-06' })))).toBe(
+      'BUCKET_ARCHIVED',
+    )
+  })
+
+  it('uses the split in force on the new date', () => {
+    const octSplit: SplitSnapshot = {
+      effectiveFrom: '2026-10-01',
+      shares: [
+        { bucketId: 'necessities', bps: 10000 },
+        { bucketId: 'personal', bps: 0 },
+        { bucketId: 'savings', bps: 0 },
+      ],
+    }
+    const ctx = withSaved({}, { snapshots: [octSplit, novSplit] })
+    expect(fail(edit(ctx, 't1', expense({ occurredAt: '2026-10-20' })))).toBe('NO_SHARE_OR_BALANCE')
   })
 })

@@ -14,7 +14,13 @@ import {
   type IncomeError,
   type IncomeInput,
 } from '../lib/incomes'
-import { logExpense, type ExpenseError, type ExpenseInput } from '../lib/expenses'
+import {
+  editExpense,
+  logExpense,
+  type ExpenseError,
+  type ExpenseInput,
+} from '../lib/expenses'
+import { deleteTransaction, restoreTransaction } from '../lib/expenseChanges'
 import { periodForDate } from '../lib/periods'
 import {
   splitInForce,
@@ -23,7 +29,9 @@ import {
   type SplitError,
 } from '../lib/split'
 import * as rules from '../lib/buckets'
+import * as categoryRules from '../lib/categoryRules'
 import type { BucketError, MoveDirection } from '../lib/buckets'
+import type { CategoryError } from '../lib/categoryRules'
 import { todayISO } from '../lib/dates'
 import {
   buckets,
@@ -51,6 +59,21 @@ interface BudgetActions {
   /** Logs an expense. The bucket comes from the category. Returns an error, or null on success.
    *  Turn the error into text with expenseErrorMessage. */
   addExpense: (input: ExpenseInput) => ExpenseError | null
+  /** Changes a saved expense, keeping its id and createdAt. Returns an error, or null on success. */
+  updateExpense: (id: string, input: ExpenseInput) => ExpenseError | null
+  /** Deletes an expense. The screen keeps the removed row so it can offer undo. */
+  deleteExpense: (id: string) => ExpenseError | null
+  /** Puts a deleted expense back exactly as it was (same id and createdAt). */
+  restoreExpense: (transaction: Transaction) => ExpenseError | null
+  /** Category actions return an error ({ code }), or null on success.
+   *  Turn the error into text with categoryErrorMessage.
+   *  bucketId null means the category has no bucket (its expenses are unallocated). */
+  addCategory: (name: string, bucketId: string | null) => CategoryError | null
+  renameCategory: (id: string, name: string) => CategoryError | null
+  /** Deletes a category. If expenses use it, moveToId says where they go (they keep their bucket). */
+  deleteCategory: (id: string, moveToId: string | null) => CategoryError | null
+  /** Only expenses logged from now on use the new bucket; existing ones keep theirs. */
+  setCategoryBucket: (id: string, bucketId: string | null) => CategoryError | null
   /** Bucket actions return an error ({ code }), or null on success.
    *  Turn the error into text with bucketErrorMessage. */
   addBucket: (name: string) => BucketError | null
@@ -161,6 +184,88 @@ export const useBudgetStore = create<BudgetStore>()(
         )
         if ('error' in result) return result.error
         set({ transactions: [...state.transactions, result.transaction] })
+        return null
+      },
+
+      updateExpense: (id, input) => {
+        const state = get()
+        const result = editExpense(
+          {
+            buckets: state.buckets,
+            categories: state.categories,
+            incomes: state.incomes,
+            transactions: state.transactions,
+            snapshots: state.splitSnapshots,
+          },
+          id,
+          input,
+        )
+        if ('error' in result) return result.error
+        set({
+          transactions: state.transactions.map((t) => (t.id === id ? result.transaction : t)),
+        })
+        return null
+      },
+
+      deleteExpense: (id) => {
+        const result = deleteTransaction(get().transactions, id)
+        if ('error' in result) return result.error
+        set({ transactions: result.transactions })
+        return null
+      },
+
+      restoreExpense: (transaction) => {
+        const result = restoreTransaction(get().transactions, transaction)
+        if ('error' in result) return result.error
+        set({ transactions: result.transactions })
+        return null
+      },
+
+      addCategory: (name, bucketId) => {
+        const state = get()
+        const result = categoryRules.addCategory(
+          state.categories,
+          state.buckets,
+          name,
+          bucketId,
+          crypto.randomUUID(),
+        )
+        if ('error' in result) return result.error
+        set({ categories: result.categories })
+        return null
+      },
+
+      renameCategory: (id, name) => {
+        const result = categoryRules.renameCategory(get().categories, id, name)
+        if ('error' in result) return result.error
+        set({ categories: result.categories })
+        return null
+      },
+
+      deleteCategory: (id, moveToId) => {
+        const state = get()
+        const result = categoryRules.deleteCategory(
+          state.categories,
+          state.transactions,
+          id,
+          moveToId,
+        )
+        if ('error' in result) return result.error
+        // One set() so no screen ever sees expenses pointing at a category that is gone.
+        set({ categories: result.categories, transactions: result.transactions })
+        return null
+      },
+
+      setCategoryBucket: (id, bucketId) => {
+        const state = get()
+        const result = categoryRules.setCategoryBucket(
+          state.categories,
+          state.buckets,
+          id,
+          bucketId,
+        )
+        if ('error' in result) return result.error
+        set({ categories: result.categories })
         return null
       },
 

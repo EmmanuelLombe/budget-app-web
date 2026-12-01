@@ -20,6 +20,10 @@ export function expenseErrorMessage(
       return 'Enter a valid date.'
     case 'CATEGORY_NOT_FOUND':
       return 'Pick a category for this expense.'
+    case 'NOT_FOUND':
+      return 'That expense no longer exists.'
+    case 'ALREADY_EXISTS':
+      return 'That expense is already back.'
     case 'BUCKET_ARCHIVED':
       return `${bucket} is archived and can't take new expenses. Choose another category, or log this as unallocated.`
     case 'NO_SHARE_OR_BALANCE':

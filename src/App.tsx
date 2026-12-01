@@ -16,7 +16,7 @@ export default function App() {
       <Route element={<AppShell />}>
         <Route path="/" element={<Home />} />
         <Route path="/income" element={<IncomePage />} />
-        <Route path="/expenses" element={<Transactions/>} />
+        <Route path="/transactions" element={<Transactions/>} />
         <Route path="/buckets" element={<Buckets />} />
         <Route path="/settings" element={<Placeholder title="Settings" />} />   
       </Route>

@@ -29,6 +29,8 @@ export type ExpenseErrorCode =
   | 'CATEGORY_NOT_FOUND'
   | 'BUCKET_ARCHIVED'
   | 'NO_SHARE_OR_BALANCE'
+  | 'NOT_FOUND'
+  | 'ALREADY_EXISTS'
 
 export type ExpenseError = { code: ExpenseErrorCode }
 
@@ -85,6 +87,73 @@ function shareOn(snapshots: SplitSnapshot[], date: ISODate, bucketId: string): B
   }
 }
 
+/** Checks the fields every expense needs. Returns the category, or the first problem. */
+function checkFields(
+  ctx: ExpenseContext,
+  input: ExpenseInput,
+): { category: Category } | { error: ExpenseError } {
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+    return { error: { code: 'BAD_AMOUNT' } }
+  }
+  if (!isValidISODate(input.occurredAt)) return { error: { code: 'BAD_DATE' } }
+  const category = ctx.categories.find((c) => c.id === input.categoryId)
+  if (!category) return { error: { code: 'CATEGORY_NOT_FOUND' } }
+  return { category }
+}
+
+/** The bucket a category points at. A missing bucket counts as none (unallocated),
+ *  the same way summarisePeriod treats it. */
+function bucketOf(ctx: ExpenseContext, category: Category): Bucket | undefined {
+  return ctx.buckets.find((b) => b.id === category.bucketId)
+}
+
+/** Runs the bucket rule for one bucket on one date. No bucket (unallocated) always passes.
+ *  The allocated and spent figures come from summarisePeriod, so they always match what
+ *  the dashboard shows. A bucket missing from the summary has neither. */
+function checkBucket(
+  ctx: ExpenseContext,
+  bucket: Bucket | undefined,
+  date: ISODate,
+  periodId: string,
+): ExpenseError | null {
+  if (!bucket) return null
+  const summary = summarisePeriod({
+    periodId,
+    buckets: ctx.buckets,
+    incomes: ctx.incomes,
+    transactions: ctx.transactions,
+    snapshots: ctx.snapshots,
+  }).buckets.find((b) => b.bucketId === bucket.id)
+
+  return canLogExpense({
+    bucketId: bucket.id,
+    isArchived: Boolean(bucket.archivedAt),
+    shareBps: shareOn(ctx.snapshots, date, bucket.id),
+    allocatedCents: summary?.allocatedCents ?? 0,
+    spentCents: summary?.spentCents ?? 0,
+  })
+}
+
+function buildTransaction(
+  id: string,
+  createdAt: ISODateTime,
+  periodId: string,
+  input: ExpenseInput,
+  bucketId: string | null,
+): Transaction {
+  const note = input.note?.trim()
+  return {
+    id,
+    periodId,
+    amountCents: input.amountCents,
+    categoryId: input.categoryId,
+    bucketId,
+    occurredAt: input.occurredAt,
+    createdAt,
+    ...(note ? { note } : {}),
+  }
+}
+
 /** Checks an expense and, if it is allowed, builds the transaction to save.
  *  id and createdAt are passed in so this stays pure (the store makes them). */
 export function logExpense(
@@ -93,56 +162,64 @@ export function logExpense(
   id: string,
   createdAt: ISODateTime,
 ): ExpenseResult {
-  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
-    return { error: { code: 'BAD_AMOUNT' } }
-  }
-  if (!isValidISODate(input.occurredAt)) return { error: { code: 'BAD_DATE' } }
+  const fields = checkFields(ctx, input)
+  if ('error' in fields) return fields
 
-  const category = ctx.categories.find((c) => c.id === input.categoryId)
-  if (!category) return { error: { code: 'CATEGORY_NOT_FOUND' } }
+  const periodId = periodForDate(input.occurredAt).id
+  // The user can choose to log as unallocated.
+  const bucket = input.unallocated ? undefined : bucketOf(ctx, fields.category)
+
+  const error = checkBucket(ctx, bucket, input.occurredAt, periodId)
+  if (error) return { error }
+
+  return {
+    transaction: buildTransaction(id, createdAt, periodId, input, bucket ? bucket.id : null),
+  }
+}
+
+/** Changes a saved expense and returns the new version. The id and createdAt are kept.
+ *
+ *  - The bucket stays as it was saved while the category is unchanged, so editing a note
+ *    never moves an old expense because a category was re-linked later. A new category
+ *    brings its own bucket, and `unallocated` drops the bucket.
+ *  - The bucket rule runs again only if the bucket or the date changed. Fixing an amount
+ *    or a note always works, even in a bucket that has been archived since.
+ *  - When the rule runs, the expense being edited is left out of what counts as spent,
+ *    so it never competes with itself. */
+export function editExpense(
+  ctx: ExpenseContext,
+  id: string,
+  input: ExpenseInput,
+): ExpenseResult {
+  const existing = ctx.transactions.find((t) => t.id === id)
+  if (!existing) return { error: { code: 'NOT_FOUND' } }
+
+  const fields = checkFields(ctx, input)
+  if ('error' in fields) return fields
 
   const periodId = periodForDate(input.occurredAt).id
 
-  // The user can choose to log as unallocated. A category pointing at a missing bucket
-  // also counts as unallocated, the same way summarisePeriod treats it.
-  const bucket = input.unallocated
-    ? undefined
-    : ctx.buckets.find((b) => b.id === category.bucketId)
+  let bucket: Bucket | undefined
+  if (input.unallocated) {
+    bucket = undefined
+  } else if (input.categoryId !== existing.categoryId) {
+    bucket = bucketOf(ctx, fields.category)
+  } else {
+    bucket =
+      existing.bucketId === null
+        ? undefined
+        : ctx.buckets.find((b) => b.id === existing.bucketId)
+  }
   const bucketId = bucket ? bucket.id : null
 
-  // The allocated and spent figures come from summarisePeriod, so they always
-  // match what the dashboard shows. A bucket missing from the summary has neither.
-  const summary =
-    bucketId === null
-      ? undefined
-      : summarisePeriod({
-          periodId,
-          buckets: ctx.buckets,
-          incomes: ctx.incomes,
-          transactions: ctx.transactions,
-          snapshots: ctx.snapshots,
-        }).buckets.find((b) => b.bucketId === bucketId)
+  const moved = bucketId !== existing.bucketId || input.occurredAt !== existing.occurredAt
+  if (moved) {
+    const others = { ...ctx, transactions: ctx.transactions.filter((t) => t.id !== id) }
+    const error = checkBucket(others, bucket, input.occurredAt, periodId)
+    if (error) return { error }
+  }
 
-  const error = canLogExpense({
-    bucketId,
-    isArchived: Boolean(bucket?.archivedAt),
-    shareBps: bucketId === null ? 0 : shareOn(ctx.snapshots, input.occurredAt, bucketId),
-    allocatedCents: summary?.allocatedCents ?? 0,
-    spentCents: summary?.spentCents ?? 0,
-  })
-  if (error) return { error }
-
-  const note = input.note?.trim()
   return {
-    transaction: {
-      id,
-      periodId,
-      amountCents: input.amountCents,
-      categoryId: input.categoryId,
-      bucketId,
-      occurredAt: input.occurredAt,
-      createdAt,
-      ...(note ? { note } : {}),
-    },
+    transaction: buildTransaction(existing.id, existing.createdAt, periodId, input, bucketId),
   }
 }
