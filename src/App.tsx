@@ -7,9 +7,9 @@ import IncomePage from './pages/IncomePage'
 import Transactions from './pages/Transactions'
 import Settings from './pages/Settings'
 
-function Placeholder({ title }: { title: string }) {
-  return <h1 className="text-3xl">{title}</h1>
-}
+// function Placeholder({ title }: { title: string }) {
+//   return <h1 className="text-3xl">{title}</h1>
+// }
 
 export default function App() {
   return (
