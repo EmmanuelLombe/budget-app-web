@@ -35,13 +35,15 @@ describe('validateBucketName', () => {
   })
 
   it('rejects empty and whitespace-only names', () => {
-    expect(validateBucketName('', three)).not.toBeNull()
-    expect(validateBucketName('   ', three)).not.toBeNull()
+    expect(validateBucketName('', three)).toEqual({ code: 'NAME_EMPTY' })
+    expect(validateBucketName('   ', three)).toEqual({ code: 'NAME_EMPTY' })
   })
 
   it('allows exactly the max length and rejects one more', () => {
     expect(validateBucketName('a'.repeat(MAX_BUCKET_NAME_LENGTH), three)).toBeNull()
-    expect(validateBucketName('a'.repeat(MAX_BUCKET_NAME_LENGTH + 1), three)).not.toBeNull()
+    expect(validateBucketName('a'.repeat(MAX_BUCKET_NAME_LENGTH + 1), three)).toEqual({
+      code: 'NAME_TOO_LONG',
+    })
   })
 
   it('counts length after trimming', () => {
@@ -49,8 +51,8 @@ describe('validateBucketName', () => {
   })
 
   it('rejects a duplicate of an active bucket, ignoring case and padding', () => {
-    expect(validateBucketName('savings', three)).not.toBeNull()
-    expect(validateBucketName('  SAVINGS ', three)).not.toBeNull()
+    expect(validateBucketName('savings', three)).toEqual({ code: 'NAME_TAKEN' })
+    expect(validateBucketName('  SAVINGS ', three)).toEqual({ code: 'NAME_TAKEN' })
   })
 
   it('does not clash with an archived bucket', () => {
@@ -63,7 +65,9 @@ describe('validateBucketName', () => {
   })
 
   it('still rejects renaming to another active bucket name', () => {
-    expect(validateBucketName('Personal', three, 'necessities')).not.toBeNull()
+    expect(validateBucketName('Personal', three, 'necessities')).toEqual({
+      code: 'NAME_TAKEN',
+    })
   })
 })
 
@@ -82,28 +86,35 @@ describe('canArchiveBucket', () => {
     expect(canArchiveBucket('savings', three, withZero)).toBeNull()
   })
 
-  it('blocks archiving while the bucket has a share, and says what to do', () => {
+  it('blocks archiving while the bucket has a share', () => {
     const shares: SplitShare[] = [...noShare, { bucketId: 'savings', bps: 500 }]
-    const error = canArchiveBucket('savings', three, shares)
-    expect(error).not.toBeNull()
-    expect(error).toMatch(/split/i)
+    expect(canArchiveBucket('savings', three, shares)).toEqual({ code: 'HAS_SHARE' })
   })
 
   it('blocks archiving the last active bucket', () => {
     const list = [bucket('a', 'A', 1), bucket('b', 'B', 2, true)]
-    expect(canArchiveBucket('a', list, [])).not.toBeNull()
+    expect(canArchiveBucket('a', list, [])).toEqual({ code: 'LAST_ACTIVE_BUCKET' })
+  })
+
+  it('reports the last-bucket problem before the share problem', () => {
+    // The last bucket always holds 100%, so HAS_SHARE would be unhelpful advice.
+    const list = [bucket('a', 'A', 1)]
+    const shares: SplitShare[] = [{ bucketId: 'a', bps: 10000 }]
+    expect(canArchiveBucket('a', list, shares)).toEqual({ code: 'LAST_ACTIVE_BUCKET' })
   })
 
   it('does not count archived buckets as remaining', () => {
     const list = [bucket('a', 'A', 1), bucket('b', 'B', 2), bucket('c', 'C', 3, true)]
     expect(canArchiveBucket('a', list, [])).toBeNull()
-    expect(canArchiveBucket('b', [bucket('a', 'A', 1, true), bucket('b', 'B', 2)], [])).not.toBeNull()
+    expect(canArchiveBucket('b', [bucket('a', 'A', 1, true), bucket('b', 'B', 2)], [])).toEqual({
+      code: 'LAST_ACTIVE_BUCKET',
+    })
   })
 
   it('rejects an unknown or already archived bucket', () => {
-    expect(canArchiveBucket('nope', three, [])).not.toBeNull()
+    expect(canArchiveBucket('nope', three, [])).toEqual({ code: 'NOT_FOUND' })
     const list = [...three, bucket('old', 'Old', 4, true)]
-    expect(canArchiveBucket('old', list, [])).not.toBeNull()
+    expect(canArchiveBucket('old', list, [])).toEqual({ code: 'ALREADY_ARCHIVED' })
   })
 })
 
@@ -121,8 +132,6 @@ describe('nextSortOrder', () => {
     expect(nextSortOrder(list)).toBe(10)
   })
 })
-
-//added
 
 describe('effectiveColorIndex', () => {
   it('uses colorIndex when set, ignoring sortOrder', () => {
@@ -178,16 +187,15 @@ describe('stampColorIndexes', () => {
   })
 })
 
-//added
-
 function ok(result: BucketChange): Bucket[] {
-  if ('error' in result) throw new Error(`expected success, got: ${result.error}`)
+  if ('error' in result) throw new Error(`expected success, got: ${result.error.code}`)
   return result.buckets
 }
 
+/** Returns the error code, so tests read as `expect(fail(...)).toBe('NOT_FOUND')`. */
 function fail(result: BucketChange): string {
   if ('buckets' in result) throw new Error('expected an error')
-  return result.error
+  return result.error.code
 }
 
 describe('addBucket', () => {
@@ -202,8 +210,8 @@ describe('addBucket', () => {
   })
 
   it('rejects an empty or duplicate name', () => {
-    expect(fail(addBucket(three, '   ', 'x'))).toBeTruthy()
-    expect(fail(addBucket(three, 'savings', 'x'))).toBeTruthy()
+    expect(fail(addBucket(three, '   ', 'x'))).toBe('NAME_EMPTY')
+    expect(fail(addBucket(three, 'savings', 'x'))).toBe('NAME_TAKEN')
   })
 
   it('pins the colours of the existing buckets', () => {
@@ -230,11 +238,11 @@ describe('renameBucket', () => {
   })
 
   it('rejects the name of another active bucket', () => {
-    expect(fail(renameBucket(three, 'savings', 'personal'))).toBeTruthy()
+    expect(fail(renameBucket(three, 'savings', 'personal'))).toBe('NAME_TAKEN')
   })
 
   it('rejects an unknown id', () => {
-    expect(fail(renameBucket(three, 'nope', 'X'))).toBeTruthy()
+    expect(fail(renameBucket(three, 'nope', 'X'))).toBe('NOT_FOUND')
   })
 
   it('allows renaming an archived bucket', () => {
@@ -259,12 +267,12 @@ describe('archiveBucket', () => {
 
   it('refuses while the bucket still has a share today', () => {
     const shares = [...noShare, { bucketId: 'savings', bps: 500 }]
-    expect(fail(archiveBucket(three, 'savings', shares, stamp))).toMatch(/split/i)
+    expect(fail(archiveBucket(three, 'savings', shares, stamp))).toBe('HAS_SHARE')
   })
 
   it('refuses to archive the last active bucket', () => {
     const list = [bucket('a', 'A', 1)]
-    expect(fail(archiveBucket(list, 'a', [], stamp))).toBeTruthy()
+    expect(fail(archiveBucket(list, 'a', [], stamp))).toBe('LAST_ACTIVE_BUCKET')
   })
 })
 
@@ -279,12 +287,12 @@ describe('restoreBucket', () => {
 
   it('refuses when an active bucket now has the same name', () => {
     const list = [bucket('old', 'Holiday', 4, true), bucket('new', 'holiday', 5)]
-    expect(fail(restoreBucket(list, 'old'))).toBeTruthy()
+    expect(fail(restoreBucket(list, 'old'))).toBe('RESTORE_NAME_TAKEN')
   })
 
   it('refuses an active or unknown bucket', () => {
-    expect(fail(restoreBucket(three, 'savings'))).toBeTruthy()
-    expect(fail(restoreBucket(three, 'nope'))).toBeTruthy()
+    expect(fail(restoreBucket(three, 'savings'))).toBe('NOT_ARCHIVED')
+    expect(fail(restoreBucket(three, 'nope'))).toBe('NOT_FOUND')
   })
 })
 
@@ -322,9 +330,9 @@ describe('moveBucket', () => {
   })
 
   it('rejects an unknown or archived bucket', () => {
-    expect(fail(moveBucket(three, 'nope', 'up'))).toBeTruthy()
+    expect(fail(moveBucket(three, 'nope', 'up'))).toBe('NOT_ACTIVE')
     const list = [...three.slice(0, 2), bucket('savings', 'Savings', 3, true)]
-    expect(fail(moveBucket(list, 'savings', 'up'))).toBeTruthy()
+    expect(fail(moveBucket(list, 'savings', 'up'))).toBe('NOT_ACTIVE')
   })
 })
 

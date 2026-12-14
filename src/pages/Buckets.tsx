@@ -1,5 +1,7 @@
 import BucketManager from '../features/buckets/BucketManager'
+import CategoryManager from '../features/categories/CategoryManager'
 import SplitEditor from '../features/split/SplitEditor'
+
 
 export default function Buckets() {
   return (
@@ -10,6 +12,7 @@ export default function Buckets() {
       <div className="mt-8 max-w-xl space-y-6">
         <SplitEditor />
         <BucketManager />
+        <CategoryManager />
       </div>
     </div>
   )
